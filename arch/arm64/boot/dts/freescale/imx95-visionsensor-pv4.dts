@@ -96,10 +96,12 @@
 			no-map;
 		};
 
-		neutron_mem: neutron_memory@100000000 {
+		neutron_mem: neutron_memory {
 			compatible = "shared-dma-pool";
 			reusable;
-			reg = <0x1 0x00000000 0x1 0x00000000>;
+			size = <0x0 0x30000000>;	/* size gets increased by U-Boot depending on available RAM */
+			alignment = <0x0 0x04000000>;
+			alloc-ranges = <0x0 0x80000000 0x2 0x00000000>;
 		};
 	};
 
