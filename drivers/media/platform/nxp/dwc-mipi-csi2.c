@@ -352,6 +352,7 @@ struct dwc_csi_device {
 	struct v4l2_mbus_config_mipi_csi2 bus;
 	u32 cfgclkfreqrange;
 	u32 hsfreqrange;
+	bool clk_dp_dn_swap;
 	u64 enabled_streams;
 
 	spinlock_t slock;	/* Protect events */
@@ -691,6 +692,48 @@ static int dwc_csi_get_dphy_configuration(struct dwc_csi_device *csidev,
 	return 0;
 }
 
+static void dwc_csi_dphy_write(struct dwc_csi_device *csidev,
+				 unsigned int offset, u8 val)
+{
+	// write offset MSB to Testcode extension registger:
+	dwc_csi_write(csidev, CSI2RX_DPHY_TEST_CTRL1, (1 << 16) | 0);
+	dwc_csi_write(csidev, CSI2RX_DPHY_TEST_CTRL0, 0x2);
+	dwc_csi_write(csidev, CSI2RX_DPHY_TEST_CTRL0, 0x0);
+	dwc_csi_write(csidev, CSI2RX_DPHY_TEST_CTRL1, (0 << 16) | (offset >> 8));
+	dwc_csi_write(csidev, CSI2RX_DPHY_TEST_CTRL0, 0x2);
+	dwc_csi_write(csidev, CSI2RX_DPHY_TEST_CTRL0, 0x0);
+
+	// write registger:
+	dwc_csi_write(csidev, CSI2RX_DPHY_TEST_CTRL1, (1 << 16) | (offset & 0xff));
+	dwc_csi_write(csidev, CSI2RX_DPHY_TEST_CTRL0, 0x2);
+	dwc_csi_write(csidev, CSI2RX_DPHY_TEST_CTRL0, 0x0);
+	dwc_csi_write(csidev, CSI2RX_DPHY_TEST_CTRL1, (0 << 16) | val);
+	dwc_csi_write(csidev, CSI2RX_DPHY_TEST_CTRL0, 0x2);
+	dwc_csi_write(csidev, CSI2RX_DPHY_TEST_CTRL0, 0x0);
+}
+
+static u8 dwc_csi_dphy_read(struct dwc_csi_device *csidev, unsigned int offset)
+{
+	u8 val;
+
+	// write offset MSB to Testcode extension registger:
+	dwc_csi_write(csidev, CSI2RX_DPHY_TEST_CTRL1, (1 << 16) | 0);
+	dwc_csi_write(csidev, CSI2RX_DPHY_TEST_CTRL0, 0x2);
+	dwc_csi_write(csidev, CSI2RX_DPHY_TEST_CTRL0, 0x0);
+	dwc_csi_write(csidev, CSI2RX_DPHY_TEST_CTRL1, (0 << 16) | (offset >> 8));
+	dwc_csi_write(csidev, CSI2RX_DPHY_TEST_CTRL0, 0x2);
+	dwc_csi_write(csidev, CSI2RX_DPHY_TEST_CTRL0, 0x0);
+
+	// read registger:
+	dwc_csi_write(csidev, CSI2RX_DPHY_TEST_CTRL1, (1 << 16) | (offset & 0xff));
+	dwc_csi_write(csidev, CSI2RX_DPHY_TEST_CTRL0, 0x2);
+	dwc_csi_write(csidev, CSI2RX_DPHY_TEST_CTRL0, 0x0);
+	val = (dwc_csi_read(csidev, CSI2RX_DPHY_TEST_CTRL1) >> 8) & 0xff;
+	dwc_csi_write(csidev, CSI2RX_DPHY_TEST_CTRL1, 0);
+
+	return val;
+}
+
 static int dwc_csi_device_init(struct dwc_csi_device *csidev)
 {
 	struct device *dev = csidev->dev;
@@ -709,6 +752,13 @@ static int dwc_csi_device_init(struct dwc_csi_device *csidev)
 	dwc_csi_write(csidev, CSI2RX_HOST_RESETN, 0);
 	phy_power_on(csidev->phy);
 	dwc_csi_write(csidev, CSI2RX_HOST_RESETN, 0x1);
+
+	// set clock polarity in MIPI_CS2_RX_DPHY: register RX_CLKLN_LN_6 bit 0 (polarity_clkln)
+	if (csidev->clk_dp_dn_swap) {
+		u8 dphy_val = dwc_csi_dphy_read(csidev, 0x307);
+		dphy_val |= 0x1;
+		dwc_csi_dphy_write(csidev, 0x307, dphy_val);
+	}
 
 	/* Check if lanes are in stop state */
 	phy_stopstate = CSI2RX_DPHY_STOPSTATE_CLK_LANE;
@@ -1013,6 +1063,12 @@ static int dwc_csi_subdev_set_fmt(struct v4l2_subdev *sd,
 	/* Store the CSIS format descriptor for active formats. */
 	if (sdformat->which == V4L2_SUBDEV_FORMAT_ACTIVE)
 		csidev->csi_fmt = csi_fmt;
+
+	/* flags bit 0: swap clock pair */
+	csidev->clk_dp_dn_swap = sdformat->format.flags & 0x1;
+	/* confirm by setting bit 1 */
+	if (csidev->clk_dp_dn_swap)
+		sdformat->format.flags |= 0x2;
 
 	return 0;
 }
@@ -1709,3 +1765,4 @@ MODULE_DESCRIPTION("DesignWare Core MIPI CSI2 driver");
 MODULE_LICENSE("GPL");
 MODULE_ALIAS("platform:" DWC_MIPI_CSIS_DRIVER_NAME);
 MODULE_AUTHOR("NXP Semiconductor, Inc.");
+MODULE_VERSION("1.0-imago");
